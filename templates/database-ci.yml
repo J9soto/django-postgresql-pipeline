@@ -1,0 +1,113 @@
+name: Database change
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      review: ${{ steps.check.outputs.review }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Inspect changes using base controls
+        id: check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]]
+          for file in check.py querysets.py evidence.py; do
+            git show "$BASE:tools/dbre/$file" > "$RUNNER_TEMP/$file"
+          done
+          report="$RUNNER_TEMP/migration.json"
+          status=0
+          python -I -B "$RUNNER_TEMP/check.py" --base "$BASE" > "$report" || status=$?
+          cat "$report"
+          verified=0
+          python -I -B "$RUNNER_TEMP/evidence.py" --base "$BASE" --revision "$GITHUB_SHA" "$report" || verified=$?
+          test "$verified" = "$status"
+          query=0
+          python -I -B "$RUNNER_TEMP/querysets.py" --base "$BASE" || query=$?
+          review=no
+          for code in "$verified" "$query"; do
+            case "$code" in
+              0) ;;
+              2) review=yes ;;
+              *) exit 1 ;;
+            esac
+          done
+          if [[ "$review" == yes ]]; then
+            echo "REVIEW_STOP independent approval is not enabled"
+            exit 2
+          fi
+          echo "review=$review" >> "$GITHUB_OUTPUT"
+  human-review:
+    needs: inspect
+    if: needs.inspect.outputs.review == 'yes'
+    runs-on: ubuntu-24.04
+    environment: database-review
+    steps:
+      - run: echo "Review step reached. Enforce required reviewers in repository settings."
+  test:
+    needs: [inspect, human-review]
+    if: >-
+      always() && needs.inspect.result == 'success' &&
+      ((needs.inspect.outputs.review == 'no' && needs.human-review.result == 'skipped') ||
+       (needs.inspect.outputs.review == 'yes' && needs.human-review.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_DB: ci_db
+          POSTGRES_PASSWORD: temporary_ci_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d ci_db"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DBRE_PROJECT_DIR: ${{ vars.DBRE_PROJECT_DIR }}
+      DBRE_REQUIREMENTS: ${{ vars.DBRE_REQUIREMENTS }}
+      DJANGO_SETTINGS_MODULE: ${{ vars.DBRE_CI_SETTINGS }}
+      PGHOST: 127.0.0.1
+      PGDATABASE: ci_db
+      PGUSER: ci_user
+      PGPASSWORD: temporary_ci_only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Test candidate rules and checker
+        run: python -I -B tools/dbre/test_rules.py
+      - name: Check Django and build an empty database
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          test -n "$DJANGO_SETTINGS_MODULE"
+          python -m pip install -r "${DBRE_REQUIREMENTS:-requirements.txt}"
+          python -B tools/dbre/database.py
+  result:
+    needs: [inspect, human-review, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require completed checks
+        env:
+          INSPECT: ${{ needs.inspect.result }}
+          TEST: ${{ needs.test.result }}
+        run: test "$INSPECT" = success && test "$TEST" = success

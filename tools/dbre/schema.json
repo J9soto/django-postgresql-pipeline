@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "schemas": ["public"],
+  "rules": {
+    "MissingPrimaryKey": "BLOCK",
+    "InvalidIndex": "BLOCK",
+    "UnvalidatedConstraint": "WARN",
+    "MissingForeignKeyIndex": "WARN",
+    "PartialForeignKeyIndex": "WARN"
+  }
+}
