@@ -1,0 +1,42 @@
+name: Framework maintenance
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  framework:
+    name: Framework offline checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Check Python syntax and JSON files
+        run: |
+          python -I -B - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("tools/dbre")
+          for path in sorted(root.rglob("*.py")):
+              compile(path.read_bytes(), str(path), "exec")
+          for name in ("rules.json", "schema.json"):
+              data = json.loads((root / name).read_text(encoding="utf-8"))
+              if not isinstance(data, dict) or not data:
+                  raise ValueError(name)
+          PY
+      - name: Run offline framework tests
+        run: python -I -B tools/dbre/test_rules.py -v
+      - name: Check release documents and application template
+        run: |
+          set -euo pipefail
+          for file in LICENSE NOTICE README.md CONTRIBUTING.md SECURITY.md docs/RULES.md docs/DELIVERY.md templates/database-ci.yml; do
+            test -s "$file"
+          done
+          grep -Fq '## Operational disclaimer' README.md
